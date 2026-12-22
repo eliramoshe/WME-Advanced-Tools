@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WME Advanced Tools
 // @namespace    https://github.com/eliramoshe/WME-Advanced-Tools
-// @version      0.2.0
+// @version      0.2.1
 // @description  WME residential place tools and diagnostics
 // @author       eliramoshe
 // @match        https://www.waze.com/editor*
@@ -16,17 +16,17 @@
 // ==/UserScript==
 (() => {
 'use strict';
-const version='0.2.0', name='WME Advanced Tools', key='wat.settings.v1';
+const version='0.2.1', name='WME Advanced Tools', key='wat.settings.v1';
 if(window.__watLoaded) return;
 window.__watLoaded=true;
 const modules=['Residential Place Batch Creator','Segment Direction Manager','Parallel Geometry','GPS Geometry Alignment','Smart Place Merger'];
-let settings={debug:false,modules:{}}, sdk, output, status, filter='', level='ALL';
+let settings={debug:false,modules:{},rppLockLevel:3}, sdk, output, status, filter='', level='ALL';
 const logs=[];
 const environment=location.hostname==='beta.waze.com'?'Beta':'Production';
 let paused=false, moduleFilter='ALL', counter, moduleSelect, zoom=null, warnings=0, errors=0;
 const browser=/Edg\//.test(navigator.userAgent)?'Edge':/Firefox\//.test(navigator.userAgent)?'Firefox':/Chrome\//.test(navigator.userAgent)?'Chrome':'Other';
 async function wmeVersion(){try{return await sdk.getWMEVersion()||'Unknown';}catch(e){return 'Unknown';}}
-try { const saved=JSON.parse(localStorage.getItem(key)||'null'); if(saved && typeof saved==='object') settings={debug:saved.debug===true,modules:saved.modules||{}}; } catch(e){console.warn(name,e);}
+try { const saved=JSON.parse(localStorage.getItem(key)||'null'); if(saved && typeof saved==='object') settings={debug:saved.debug===true,modules:saved.modules||{},rppLockLevel:Number.isInteger(saved.rppLockLevel)&&saved.rppLockLevel>=3&&saved.rppLockLevel<=6?saved.rppLockLevel:3}; } catch(e){console.warn(name,e);}
 function log(l,m,msg){if(l==='DEBUG'&&!settings.debug)return;if(l==='WARNING')warnings++;if(l==='ERROR'||l==='CRITICAL')errors++;logs.push({time:new Date().toISOString(),level:l,module:m,message:String(msg)});if(logs.length>250)logs.shift();console[l==='ERROR'||l==='CRITICAL'?'error':l==='WARNING'?'warn':'log'](name,m,msg);render();}
 function render(){if(counter)counter.textContent='Warnings: '+warnings+' | Errors: '+errors+' | Entries: '+logs.length;if(moduleSelect){for(const m of new Set(logs.map(x=>x.module))){if(!Array.from(moduleSelect.options).some(o=>o.value===m)){const o=el('option',m,moduleSelect);o.value=m;}}}if(paused)return;if(output)output.textContent=logs.filter(x=>(level==='ALL'||x.level===level)&&(moduleFilter==='ALL'||x.module===moduleFilter)&&JSON.stringify(x).toLowerCase().includes(filter)).map(x=>x.time+' '+x.level+' '+x.module+' '+x.message).join('\n');}
 function save(){try{localStorage.setItem(key,JSON.stringify(settings));}catch(e){log('ERROR','settings',e.message);}}
@@ -52,14 +52,16 @@ function rppUI(root){
  const note=el('div','',panel);note.setAttribute('role','status');
  function field(label,value){const l=el('label',label+' ',panel);l.style.display='block';const i=el('input',undefined,l);i.type='number';i.value=value;i.style.width='75px';return i;}
  const number=field('Next house number',1),step=field('Increment (+/-)',2);
+ const lockLabel=el('label','Lock level (minimum 3) ',panel);lockLabel.style.display='block';const lock=el('select',undefined,lockLabel);for(let i=3;i<=6;i++){const o=el('option',String(i),lock);o.value=String(i);}lock.value=String(settings.rppLockLevel);lock.onchange=()=>{settings.rppLockLevel=Number(lock.value);save();log('INFO','rpp','Preferred lock level '+lock.value);};
  const mode=el('select',undefined,panel);for(const [v,t] of [['single','Continuous: confirm each point'],['rapid','Rapid: click repeatedly']]){const o=el('option',t,mode);o.value=v;}
  const snap=el('select',undefined,panel);for(const [v,t] of [['street','Snap to same street'],['manual','Manual entry point']]){const o=el('option',t,snap);o.value=v;}
  const load=button(panel,'Use selected road',async()=>{if(busy)return;try{street=null;const sel=await sdk.Editing.getSelection();if(sel?.objectType!=='segment'||sel.ids.length!==1)throw Error('Select exactly one road segment');const addr=await sdk.DataModel.Segments.getAddress({segmentId:Number(sel.ids[0])});if(!addr.street?.id||!addr.street.name||!addr.city?.name)throw Error('Road must have a named city and street');street={id:addr.street.id,label:addr.city.name+' / '+addr.street.name};info.textContent=street.label;note.textContent='Address loaded';log('INFO','rpp','Loaded street ID '+street.id);}catch(e){info.textContent='No address loaded';note.textContent=e.message;log('WARNING','rpp',e.message);}});
  const start=button(panel,'Start placing',async()=>{
  if(busy)return;if(!street){note.textContent='Load a street first';return;}
  const n=Number(number.value),inc=Number(step.value);if(!Number.isSafeInteger(n)||n<1||!Number.isSafeInteger(inc)||!inc){note.textContent='Use a positive integer house number and nonzero integer increment';return;}
+ const lockLevel=Number(lock.value);if(!Number.isInteger(lockLevel)||lockLevel<3||lockLevel>6){note.textContent='Invalid lock level';return;}try{const user=await sdk.State.getUserInfo();if(!Number.isInteger(user?.rank)||user.rank<lockLevel-1)throw Error('Editor rank insufficient or unavailable for lock level '+lockLevel);}catch(e){note.textContent=e.message;log('WARNING','rpp',e.message);return;}if(busy)return;
  const addr={...street},rapid=mode.value==='rapid',manual=snap.value==='manual';
- busy=true;stop=false;[load,start,number,step,mode,snap].forEach(x=>x.disabled=true);halt.disabled=false;
+ busy=true;stop=false;[load,start,number,step,mode,snap,lock].forEach(x=>x.disabled=true);halt.disabled=false;
  try{
  do{
  const hn=Number(number.value);if(!Number.isSafeInteger(hn)||hn<1)break;
@@ -83,12 +85,13 @@ function rppUI(root){
  await V.updateAddress({venueId:id,addressData:{streetId:addr.id,houseNumber:String(hn)}});
  await V.replaceNavigationPoints({venueId:id,navigationPoints:[{point:entry,isEntry:true,isExit:false,isPrimary:true,name:''}]});
  const check=await V.getAddress({venueId:id});if(check.street?.id!==addr.id||String(check.houseNumber)!==String(hn))throw Error('Address verification failed');
+ const before=await V.getById({venueId:id});if(!Number.isInteger(before?.lockRank))throw Error('Cannot verify initial lock rank');if(before.lockRank<lockLevel-1)await V.updateVenue({venueId:id,lockRank:lockLevel-1});const after=await V.getById({venueId:id});if(!Number.isInteger(after?.lockRank)||after.lockRank<lockLevel-1)throw Error('Lock verification failed; inspect pending edit before saving');log('SUCCESS','rpp','Verified lock level '+(after.lockRank+1)+' for venue '+id);
  }catch(e){if(id!==null)log('ERROR','rpp','Partial edit may remain for venue '+id+'; inspect and undo in WME before saving');throw e;}
  log('SUCCESS','rpp','Created unsaved RPP '+id+' street '+addr.id+' number '+hn);number.value=String(hn+inc);note.textContent='Created '+hn+'; review in WME before saving';
  if(!rapid)break;
  }while(!stop);
  }catch(e){note.textContent=e.message;log('ERROR','rpp',e.stack||e.message);}
- finally{busy=false;[load,start,number,step,mode,snap].forEach(x=>x.disabled=false);halt.disabled=true;if(stop)note.textContent='Stopped. Review pending edits.';}
+ finally{busy=false;[load,start,number,step,mode,snap,lock].forEach(x=>x.disabled=false);halt.disabled=true;if(stop)note.textContent='Stopped. Review pending edits.';}
  });
  const halt=button(panel,'Stop',()=>{stop=true;note.textContent='Stopping; press Esc if drawing is active';});halt.disabled=true;
  el('p','No automatic save. Duplicate checks cover loaded residential places only. Review entry points manually in WME.',panel);
@@ -116,7 +119,7 @@ const select=el('select',undefined,root);['ALL','DEBUG','INFO','SUCCESS','WARNIN
 moduleSelect=el('select',undefined,root);const all=el('option','All modules',moduleSelect);all.value='ALL';moduleSelect.onchange=()=>{moduleFilter=moduleSelect.value;render();};counter=el('div','',root);const search=el('input',undefined,root);search.placeholder='Filter logs';search.oninput=()=>{filter=search.value.toLowerCase();render();};
 output=el('pre','',root);output.style.cssText='max-height:220px;overflow:auto;white-space:pre-wrap;background:#18202a;color:#eee;padding:8px;font-size:11px';
 button(root,'Export JSON',()=>report('json'));button(root,'Export TXT',()=>report('txt'));const pause=button(root,'Pause display',()=>{paused=!paused;pause.textContent=paused?'Resume display':'Pause display';render();});button(root,'Clear log',()=>{logs.length=0;warnings=errors=0;paused=false;pause.textContent='Pause display';render();});button(root,'Refresh status',refresh);
-const about=el('details',undefined,root);el('summary','About / Changelog',about);el('p','WME version: '+await wmeVersion(),about);el('p','0.2.0: first RPP alpha and SDK version detection.',about);el('p','0.1.1: environment, log filters, counters, zoom logging, exports and compact layout.',about);el('p','0.1.0: read-only foundation.',about);button(about,'Check for updates',()=>{window.open('https://github.com/eliramoshe/WME-Advanced-Tools/blob/main/WME-Advanced-Tools.meta.js','_blank','noopener,noreferrer');});el('p','Compare the published version with the installed version, or use Tampermonkey’s update check. No automatic map save.',about);
+const about=el('details',undefined,root);el('summary','About / Changelog',about);el('p','WME version: '+await wmeVersion(),about);el('p','0.2.1: automatic RPP locking, minimum level 3.',about);el('p','0.2.0: first RPP alpha and SDK version detection.',about);el('p','0.1.1: environment, log filters, counters, zoom logging, exports and compact layout.',about);el('p','0.1.0: read-only foundation.',about);button(about,'Check for updates',()=>{window.open('https://github.com/eliramoshe/WME-Advanced-Tools/blob/main/WME-Advanced-Tools.meta.js','_blank','noopener,noreferrer');});el('p','Compare the published version with the installed version, or use Tampermonkey’s update check. No automatic map save.',about);
 log('SUCCESS','core','Initialized '+version+' | '+environment+' | '+browser);await refresh();
 for(const [eventName,eventHandler] of [['wme-map-zoom-changed',()=>{void refresh().then(()=>log('DEBUG','wme','Zoom changed: '+zoom));}],['wme-selection-changed',()=>log('DEBUG','wme','Selection changed')],['wme-save-finished',e=>log('INFO','wme','Save finished: '+String(e?.success??e?.detail?.success??'unknown'))]]){try{await sdk.Events.on({eventName,eventHandler});}catch(e){log('WARNING','core',eventName+': '+e.message);}}
 }catch(e){log('CRITICAL','core',e.stack||e.message);const b=el('div',name+' initialization failed. See F12 console.',document.body);b.style.cssText='position:fixed;bottom:10px;right:10px;z-index:99999;background:#fff0f0;color:#900;padding:10px';}
