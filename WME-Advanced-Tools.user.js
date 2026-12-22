@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WME Advanced Tools
 // @namespace    https://github.com/eliramoshe/WME-Advanced-Tools
-// @version      0.2.2
+// @version      0.2.3
 // @description  WME residential place tools and diagnostics
 // @author       eliramoshe
 // @match        https://www.waze.com/editor*
@@ -16,7 +16,7 @@
 // ==/UserScript==
 (() => {
 'use strict';
-const version='0.2.2', name='WME Advanced Tools', key='wat.settings.v1';
+const version='0.2.3', name='WME Advanced Tools', key='wat.settings.v1';
 if(window.__watLoaded) return;
 window.__watLoaded=true;
 const modules=['Residential Place Batch Creator','Segment Direction Manager','Parallel Geometry','GPS Geometry Alignment','Smart Place Merger'];
@@ -47,7 +47,10 @@ function nearestPoint(p,segments){
 function rppUI(root){
  const box=el('details',undefined,root);box.open=true;el('summary','Residential Place Batch Creator (Alpha)',box);
  const panel=el('div',undefined,box);panel.style.cssText='padding:8px;border:1px solid #aaa;border-radius:5px';
- let street=null,busy=false,stop=false;
+ let street=null,busy=false,stop=false,drawing=false;
+ async function draw(){if(stop)throw Error('Stopped');drawing=true;try{return await sdk.Map.drawPoint();}finally{drawing=false;}}
+ function escapeStop(e){if(busy&&e.key==='Escape'){stop=true;note.textContent='Stopping placement';}}
+ document.addEventListener('keydown',escapeStop,true);
  const info=el('p','Select one named road segment, then load its address.',panel);
  const note=el('div','',panel);note.setAttribute('role','status');
  function field(label,value){const l=el('label',label+' ',panel);l.style.display='block';const i=el('input',undefined,l);i.type='number';i.value=value;i.style.width='75px';return i;}
@@ -79,7 +82,7 @@ function rppUI(root){
  if(stop)break;const shown=Number(number.value);if(!validNumber(shown))throw Error('Invalid next house number');
  if(await sdk.Map.getZoomLevel()<18)throw Error('Zoom to 18 or closer before placing');
  note.textContent='Click building for '+addr.label+' '+shown+' (Esc to cancel)';
- let geometry;try{geometry=await sdk.Map.drawPoint();}catch(e){log('INFO','rpp','Drawing ended: '+e.message);break;}
+ let geometry;try{geometry=await draw();}catch(e){log('INFO','rpp','Drawing ended: '+e.message);break;}
  if(stop)break;
  if(!geometry||geometry.type!=='Point'||!geometry.coordinates?.every(Number.isFinite))throw Error('Invalid building point');
  const hn=Number(number.value);if(!validNumber(hn)){note.textContent='Invalid house number; click again after correcting';continue;}
@@ -87,11 +90,12 @@ function rppUI(root){
  const nums=await existingNumbers();if(stop)break;
  if(nums.has(String(hn))){log('WARNING','rpp','Existing address '+hn+'; no point created');if(auto.checked){number.value=String(hn+inc);}else{window.alert('Address '+addr.label+' '+hn+' already exists. No point was created. Change the next number or use Skip, then click the next building.');}continue;}
  let entry;
- if(manual){note.textContent='Click entry point (Esc to cancel)';try{entry=await sdk.Map.drawPoint();}catch(e){break;}if(stop)break;}
+ if(manual){note.textContent='Click entry point (Esc to cancel)';try{entry=await draw();}catch(e){break;}if(stop)break;}
  else{const candidates=(await S.getAll()).filter(x=>x.isDrivable&&x.primaryStreetId===addr.id);const best=nearestPoint(geometry.coordinates,candidates);if(!best||best.distance>100)throw Error('No same-street drivable segment within 100 m; use manual entry');entry=best.point;log('DEBUG','rpp','Snap segment '+best.id+' distance '+best.distance.toFixed(1)+' m');}
  if(!entry||entry.type!=='Point'||!entry.coordinates?.every(Number.isFinite))throw Error('Invalid entry point');
  if(stop)break;
  if(!rapid&&!window.confirm('Create residential point '+addr.label+' '+hn+'?'))continue;
+ if(stop)break;
  let id=null;
  try{
  id=String(await V.addVenue({category:'RESIDENTIAL',geometry}));
@@ -105,7 +109,12 @@ function rppUI(root){
  }catch(e){note.textContent=e.message;log('ERROR','rpp',e.stack||e.message);}
  finally{busy=false;committing=false;number.disabled=skip.disabled=back.disabled=false;[load,start,step,mode,snap,lock,auto].forEach(x=>x.disabled=false);halt.disabled=true;if(stop)note.textContent='Stopped. Review pending edits.';}
  });
- const halt=button(panel,'Stop',()=>{stop=true;note.textContent='Stopping; press Esc if drawing is active';});halt.disabled=true;
+ const halt=button(panel,'Stop',async()=>{if(!busy)return;stop=true;note.textContent='Stopping placement';log('INFO','rpp','Stop requested');if(!drawing)return;
+ try{const target=document.activeElement;if(target instanceof HTMLElement)target.blur();
+ const dest=document.body;for(const type of ['keydown','keyup']){const e=new KeyboardEvent(type,{key:'Escape',code:'Escape',keyCode:27,which:27,bubbles:true,cancelable:true,composed:true});dest.dispatchEvent(e);}
+ await new Promise(r=>setTimeout(r,300));if(drawing){note.textContent='Press Esc to exit WME drawing mode';log('WARNING','rpp','Synthetic Escape did not settle drawing');}
+ }catch(e){note.textContent='Press Esc to exit WME drawing mode';log('WARNING','rpp','Stop cancellation: '+e.message);}
+ });halt.disabled=true;
  el('p','No automatic save. Duplicate checks cover loaded residential places only. Review entry points manually in WME.',panel);
 }
 
@@ -131,7 +140,7 @@ const select=el('select',undefined,root);['ALL','DEBUG','INFO','SUCCESS','WARNIN
 moduleSelect=el('select',undefined,root);const all=el('option','All modules',moduleSelect);all.value='ALL';moduleSelect.onchange=()=>{moduleFilter=moduleSelect.value;render();};counter=el('div','',root);const search=el('input',undefined,root);search.placeholder='Filter logs';search.oninput=()=>{filter=search.value.toLowerCase();render();};
 output=el('pre','',root);output.style.cssText='max-height:220px;overflow:auto;white-space:pre-wrap;background:#18202a;color:#eee;padding:8px;font-size:11px';
 button(root,'Export JSON',()=>report('json'));button(root,'Export TXT',()=>report('txt'));const pause=button(root,'Pause display',()=>{paused=!paused;pause.textContent=paused?'Resume display':'Pause display';render();});button(root,'Clear log',()=>{logs.length=0;warnings=errors=0;paused=false;pause.textContent='Pause display';render();});button(root,'Refresh status',refresh);
-const about=el('details',undefined,root);el('summary','About / Changelog',about);el('p','WME version: '+await wmeVersion(),about);el('p','0.2.2: editable next number, Skip/Back, optional duplicate skipping and continuous loop.',about);el('p','0.2.1: automatic RPP locking, minimum level 3.',about);el('p','0.2.0: first RPP alpha and SDK version detection.',about);el('p','0.1.1: environment, log filters, counters, zoom logging, exports and compact layout.',about);el('p','0.1.0: read-only foundation.',about);button(about,'Check for updates',()=>{window.open('https://github.com/eliramoshe/WME-Advanced-Tools/blob/main/WME-Advanced-Tools.meta.js','_blank','noopener,noreferrer');});el('p','Compare the published version with the installed version, or use Tampermonkey’s update check. No automatic map save.',about);
+const about=el('details',undefined,root);el('summary','About / Changelog',about);el('p','WME version: '+await wmeVersion(),about);el('p','0.2.3: Stop requests drawing cancellation via Escape; preserves pending edits.',about);el('p','0.2.2: editable next number, Skip/Back, optional duplicate skipping and continuous loop.',about);el('p','0.2.1: automatic RPP locking, minimum level 3.',about);el('p','0.2.0: first RPP alpha and SDK version detection.',about);el('p','0.1.1: environment, log filters, counters, zoom logging, exports and compact layout.',about);el('p','0.1.0: read-only foundation.',about);button(about,'Check for updates',()=>{window.open('https://github.com/eliramoshe/WME-Advanced-Tools/blob/main/WME-Advanced-Tools.meta.js','_blank','noopener,noreferrer');});el('p','Compare the published version with the installed version, or use Tampermonkey’s update check. No automatic map save.',about);
 log('SUCCESS','core','Initialized '+version+' | '+environment+' | '+browser);await refresh();
 for(const [eventName,eventHandler] of [['wme-map-zoom-changed',()=>{void refresh().then(()=>log('DEBUG','wme','Zoom changed: '+zoom));}],['wme-selection-changed',()=>log('DEBUG','wme','Selection changed')],['wme-save-finished',e=>log('INFO','wme','Save finished: '+String(e?.success??e?.detail?.success??'unknown'))]]){try{await sdk.Events.on({eventName,eventHandler});}catch(e){log('WARNING','core',eventName+': '+e.message);}}
 }catch(e){log('CRITICAL','core',e.stack||e.message);const b=el('div',name+' initialization failed. See F12 console.',document.body);b.style.cssText='position:fixed;bottom:10px;right:10px;z-index:99999;background:#fff0f0;color:#900;padding:10px';}
