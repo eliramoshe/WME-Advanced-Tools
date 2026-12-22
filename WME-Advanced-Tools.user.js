@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WME Advanced Tools
 // @namespace    https://github.com/eliramoshe/WME-Advanced-Tools
-// @version      0.2.1
+// @version      0.2.2
 // @description  WME residential place tools and diagnostics
 // @author       eliramoshe
 // @match        https://www.waze.com/editor*
@@ -16,7 +16,7 @@
 // ==/UserScript==
 (() => {
 'use strict';
-const version='0.2.1', name='WME Advanced Tools', key='wat.settings.v1';
+const version='0.2.2', name='WME Advanced Tools', key='wat.settings.v1';
 if(window.__watLoaded) return;
 window.__watLoaded=true;
 const modules=['Residential Place Batch Creator','Segment Direction Manager','Parallel Geometry','GPS Geometry Alignment','Smart Place Merger'];
@@ -52,6 +52,14 @@ function rppUI(root){
  const note=el('div','',panel);note.setAttribute('role','status');
  function field(label,value){const l=el('label',label+' ',panel);l.style.display='block';const i=el('input',undefined,l);i.type='number';i.value=value;i.style.width='75px';return i;}
  const number=field('Next house number',1),step=field('Increment (+/-)',2);
+ const controls=el('div',undefined,panel);
+ let committing=false;
+ function validNumber(n){return Number.isSafeInteger(n)&&n>0;}
+ function shift(sign){if(committing)return;const n=Number(number.value),i=Number(step.value),next=n+sign*i;if(validNumber(n)&&Number.isSafeInteger(i)&&i!==0&&validNumber(next)){number.value=String(next);number.dispatchEvent(new Event('input'));log('INFO','rpp','Next number changed to '+next);}}
+ const skip=button(controls,'Skip',()=>shift(1)),back=button(controls,'Back',()=>shift(-1));
+ const autoLabel=el('label',undefined,panel);autoLabel.style.display='block';const auto=el('input',undefined,autoLabel);auto.type='checkbox';autoLabel.append(document.createTextNode(' Auto-skip existing addresses'));
+ number.addEventListener('input',()=>{if(busy&&!committing)note.textContent='Next building: '+street.label+' '+number.value;});
+ for(const event of ['keydown','keyup','keypress'])number.addEventListener(event,e=>e.stopPropagation());
  const lockLabel=el('label','Lock level (minimum 3) ',panel);lockLabel.style.display='block';const lock=el('select',undefined,lockLabel);for(let i=3;i<=6;i++){const o=el('option',String(i),lock);o.value=String(i);}lock.value=String(settings.rppLockLevel);lock.onchange=()=>{settings.rppLockLevel=Number(lock.value);save();log('INFO','rpp','Preferred lock level '+lock.value);};
  const mode=el('select',undefined,panel);for(const [v,t] of [['single','Continuous: confirm each point'],['rapid','Rapid: click repeatedly']]){const o=el('option',t,mode);o.value=v;}
  const snap=el('select',undefined,panel);for(const [v,t] of [['street','Snap to same street'],['manual','Manual entry point']]){const o=el('option',t,snap);o.value=v;}
@@ -61,24 +69,29 @@ function rppUI(root){
  const n=Number(number.value),inc=Number(step.value);if(!Number.isSafeInteger(n)||n<1||!Number.isSafeInteger(inc)||!inc){note.textContent='Use a positive integer house number and nonzero integer increment';return;}
  const lockLevel=Number(lock.value);if(!Number.isInteger(lockLevel)||lockLevel<3||lockLevel>6){note.textContent='Invalid lock level';return;}try{const user=await sdk.State.getUserInfo();if(!Number.isInteger(user?.rank)||user.rank<lockLevel-1)throw Error('Editor rank insufficient or unavailable for lock level '+lockLevel);}catch(e){note.textContent=e.message;log('WARNING','rpp',e.message);return;}if(busy)return;
  const addr={...street},rapid=mode.value==='rapid',manual=snap.value==='manual';
- busy=true;stop=false;[load,start,number,step,mode,snap,lock].forEach(x=>x.disabled=true);halt.disabled=false;
+ busy=true;stop=false;[load,start,step,mode,snap,lock,auto].forEach(x=>x.disabled=true);halt.disabled=false;
  try{
  do{
- const hn=Number(number.value);if(!Number.isSafeInteger(hn)||hn<1)break;
+ committing=false;number.disabled=skip.disabled=back.disabled=false;
+ const V=sdk.DataModel.Venues,S=sdk.DataModel.Segments;
+ async function existingNumbers(){const nums=new Set();for(const v of (await V.getAll()).filter(x=>x.isResidential)){if(stop)break;const va=await V.getAddress({venueId:String(v.id)});if(va.street?.id===addr.id)nums.add(String(va.houseNumber));}return nums;}
+ if(auto.checked){const nums=await existingNumbers();let next=Number(number.value);while(validNumber(next)&&nums.has(String(next))){log('INFO','rpp','Auto-skipped existing address '+next);next+=inc;}if(!validNumber(next))throw Error('No valid next house number');number.value=String(next);}
+ if(stop)break;const shown=Number(number.value);if(!validNumber(shown))throw Error('Invalid next house number');
  if(await sdk.Map.getZoomLevel()<18)throw Error('Zoom to 18 or closer before placing');
- note.textContent='Click building for '+addr.label+' '+hn+' (Esc to cancel)';
+ note.textContent='Click building for '+addr.label+' '+shown+' (Esc to cancel)';
  let geometry;try{geometry=await sdk.Map.drawPoint();}catch(e){log('INFO','rpp','Drawing ended: '+e.message);break;}
  if(stop)break;
  if(!geometry||geometry.type!=='Point'||!geometry.coordinates?.every(Number.isFinite))throw Error('Invalid building point');
- const V=sdk.DataModel.Venues,S=sdk.DataModel.Segments;
+ const hn=Number(number.value);if(!validNumber(hn)){note.textContent='Invalid house number; click again after correcting';continue;}
+ committing=true;number.disabled=skip.disabled=back.disabled=true;
+ const nums=await existingNumbers();if(stop)break;
+ if(nums.has(String(hn))){log('WARNING','rpp','Existing address '+hn+'; no point created');if(auto.checked){number.value=String(hn+inc);}else{window.alert('Address '+addr.label+' '+hn+' already exists. No point was created. Change the next number or use Skip, then click the next building.');}continue;}
  let entry;
  if(manual){note.textContent='Click entry point (Esc to cancel)';try{entry=await sdk.Map.drawPoint();}catch(e){break;}if(stop)break;}
  else{const candidates=(await S.getAll()).filter(x=>x.isDrivable&&x.primaryStreetId===addr.id);const best=nearestPoint(geometry.coordinates,candidates);if(!best||best.distance>100)throw Error('No same-street drivable segment within 100 m; use manual entry');entry=best.point;log('DEBUG','rpp','Snap segment '+best.id+' distance '+best.distance.toFixed(1)+' m');}
  if(!entry||entry.type!=='Point'||!entry.coordinates?.every(Number.isFinite))throw Error('Invalid entry point');
- const existing=(await V.getAll()).filter(x=>x.isResidential);
- for(const v of existing){const va=await V.getAddress({venueId:String(v.id)});if(va.street?.id===addr.id&&String(va.houseNumber)===String(hn))throw Error('Possible duplicate RPP '+hn+'; inspect existing address before continuing');if(stop)break;}
  if(stop)break;
- if(!rapid&&!window.confirm('Create residential point '+addr.label+' '+hn+'?'))break;
+ if(!rapid&&!window.confirm('Create residential point '+addr.label+' '+hn+'?'))continue;
  let id=null;
  try{
  id=String(await V.addVenue({category:'RESIDENTIAL',geometry}));
@@ -88,10 +101,9 @@ function rppUI(root){
  const before=await V.getById({venueId:id});if(!Number.isInteger(before?.lockRank))throw Error('Cannot verify initial lock rank');if(before.lockRank<lockLevel-1)await V.updateVenue({venueId:id,lockRank:lockLevel-1});const after=await V.getById({venueId:id});if(!Number.isInteger(after?.lockRank)||after.lockRank<lockLevel-1)throw Error('Lock verification failed; inspect pending edit before saving');log('SUCCESS','rpp','Verified lock level '+(after.lockRank+1)+' for venue '+id);
  }catch(e){if(id!==null)log('ERROR','rpp','Partial edit may remain for venue '+id+'; inspect and undo in WME before saving');throw e;}
  log('SUCCESS','rpp','Created unsaved RPP '+id+' street '+addr.id+' number '+hn);number.value=String(hn+inc);note.textContent='Created '+hn+'; review in WME before saving';
- if(!rapid)break;
  }while(!stop);
  }catch(e){note.textContent=e.message;log('ERROR','rpp',e.stack||e.message);}
- finally{busy=false;[load,start,number,step,mode,snap,lock].forEach(x=>x.disabled=false);halt.disabled=true;if(stop)note.textContent='Stopped. Review pending edits.';}
+ finally{busy=false;committing=false;number.disabled=skip.disabled=back.disabled=false;[load,start,step,mode,snap,lock,auto].forEach(x=>x.disabled=false);halt.disabled=true;if(stop)note.textContent='Stopped. Review pending edits.';}
  });
  const halt=button(panel,'Stop',()=>{stop=true;note.textContent='Stopping; press Esc if drawing is active';});halt.disabled=true;
  el('p','No automatic save. Duplicate checks cover loaded residential places only. Review entry points manually in WME.',panel);
@@ -119,7 +131,7 @@ const select=el('select',undefined,root);['ALL','DEBUG','INFO','SUCCESS','WARNIN
 moduleSelect=el('select',undefined,root);const all=el('option','All modules',moduleSelect);all.value='ALL';moduleSelect.onchange=()=>{moduleFilter=moduleSelect.value;render();};counter=el('div','',root);const search=el('input',undefined,root);search.placeholder='Filter logs';search.oninput=()=>{filter=search.value.toLowerCase();render();};
 output=el('pre','',root);output.style.cssText='max-height:220px;overflow:auto;white-space:pre-wrap;background:#18202a;color:#eee;padding:8px;font-size:11px';
 button(root,'Export JSON',()=>report('json'));button(root,'Export TXT',()=>report('txt'));const pause=button(root,'Pause display',()=>{paused=!paused;pause.textContent=paused?'Resume display':'Pause display';render();});button(root,'Clear log',()=>{logs.length=0;warnings=errors=0;paused=false;pause.textContent='Pause display';render();});button(root,'Refresh status',refresh);
-const about=el('details',undefined,root);el('summary','About / Changelog',about);el('p','WME version: '+await wmeVersion(),about);el('p','0.2.1: automatic RPP locking, minimum level 3.',about);el('p','0.2.0: first RPP alpha and SDK version detection.',about);el('p','0.1.1: environment, log filters, counters, zoom logging, exports and compact layout.',about);el('p','0.1.0: read-only foundation.',about);button(about,'Check for updates',()=>{window.open('https://github.com/eliramoshe/WME-Advanced-Tools/blob/main/WME-Advanced-Tools.meta.js','_blank','noopener,noreferrer');});el('p','Compare the published version with the installed version, or use Tampermonkey’s update check. No automatic map save.',about);
+const about=el('details',undefined,root);el('summary','About / Changelog',about);el('p','WME version: '+await wmeVersion(),about);el('p','0.2.2: editable next number, Skip/Back, optional duplicate skipping and continuous loop.',about);el('p','0.2.1: automatic RPP locking, minimum level 3.',about);el('p','0.2.0: first RPP alpha and SDK version detection.',about);el('p','0.1.1: environment, log filters, counters, zoom logging, exports and compact layout.',about);el('p','0.1.0: read-only foundation.',about);button(about,'Check for updates',()=>{window.open('https://github.com/eliramoshe/WME-Advanced-Tools/blob/main/WME-Advanced-Tools.meta.js','_blank','noopener,noreferrer');});el('p','Compare the published version with the installed version, or use Tampermonkey’s update check. No automatic map save.',about);
 log('SUCCESS','core','Initialized '+version+' | '+environment+' | '+browser);await refresh();
 for(const [eventName,eventHandler] of [['wme-map-zoom-changed',()=>{void refresh().then(()=>log('DEBUG','wme','Zoom changed: '+zoom));}],['wme-selection-changed',()=>log('DEBUG','wme','Selection changed')],['wme-save-finished',e=>log('INFO','wme','Save finished: '+String(e?.success??e?.detail?.success??'unknown'))]]){try{await sdk.Events.on({eventName,eventHandler});}catch(e){log('WARNING','core',eventName+': '+e.message);}}
 }catch(e){log('CRITICAL','core',e.stack||e.message);const b=el('div',name+' initialization failed. See F12 console.',document.body);b.style.cssText='position:fixed;bottom:10px;right:10px;z-index:99999;background:#fff0f0;color:#900;padding:10px';}
