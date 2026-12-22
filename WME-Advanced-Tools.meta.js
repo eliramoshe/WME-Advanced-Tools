@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         WME Advanced Tools
 // @namespace    https://github.com/eliramoshe/WME-Advanced-Tools
-// @version      0.1.1
-// @description  Read-only WME foundation and diagnostics
+// @version      0.2.0
+// @description  WME residential place tools and diagnostics
 // @author       eliramoshe
 // @match        https://www.waze.com/editor*
 // @match        https://www.waze.com/*/editor*
