@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WME Advanced Tools
 // @namespace    https://github.com/eliramoshe/WME-Advanced-Tools
-// @version      0.3.2
+// @version      0.3.3
 // @description  WME residential place tools and diagnostics
 // @author       eliramoshe
 // @match        https://www.waze.com/editor*
@@ -16,7 +16,7 @@
 // ==/UserScript==
 (() => {
 'use strict';
-const version='0.3.2', name='WME Advanced Tools', key='wat.settings.v1';
+const version='0.3.3', name='WME Advanced Tools', key='wat.settings.v1';
 if(window.__watLoaded) return;
 window.__watLoaded=true;
 const modules=['Residential Place Batch Creator','Segment A/B Reverser','Parallel Geometry','GPS Geometry Alignment','Smart Place Merger'];
@@ -157,6 +157,45 @@ function abUI(root){
  });
 }
 
+
+function actionInspectorUI(root){
+ const box=el('details',undefined,root);el('summary','WME Action Inspector (read-only)',box);
+ el('p','Start recording before a manual edit. Capture after each edit and Undo. Do not save test edits.',box);
+ const status=el('p','Idle',box),records=[];let timer=null,last='',manager=null;
+ function describe(o,depth=0,seen=new WeakSet()){
+ if(o==null||typeof o==='boolean'||typeof o==='number')return o;
+ if(typeof o==='string')return o.slice(0,160);
+ if(typeof o==='function')return '[function '+o.name+']';
+ if(typeof o!=='object')return String(o);
+ if(seen.has(o))return '[reference]';seen.add(o);
+ const proto=Object.getPrototypeOf(o),type=proto?.constructor?.name||'Object';
+ if(depth>=4)return {type,keys:Object.keys(o).slice(0,35)};
+ if(Array.isArray(o))return o.slice(0,40).map(v=>describe(v,depth+1,seen));
+ const out={type,keys:Object.keys(o).slice(0,50)};
+ for(const k of out.keys){
+ if(!/^(actions?|_actions|attributes|newAttributes|oldAttributes|changes|options|geometry|oldGeometry|newGeometry|segment|node|object|turn|turnData|fromVertex|toVertex|direction|id|segmentID|nodeID|fromNodeID|toNodeID|state|coordinates|type|className|CLASS_NAME|data|params|payload|actionType|fwdDirection|revDirection)$/i.test(k))continue;
+ const d=Object.getOwnPropertyDescriptor(o,k);if(d&&'value'in d)out[k]=describe(d.value,depth+1,seen);
+ }
+ return out;
+ }
+ function capture(label,force=false){
+ if(!manager)throw Error('Start recording first');
+ const list=manager.getActions();if(!Array.isArray(list))throw Error('Unexpected getActions result: '+typeof list);
+ const snapshot={count:list.length,actions:list.slice(-20).map(x=>describe(x))};
+ const signature=JSON.stringify(snapshot);
+ if(force||signature!==last){last=signature;records.push({time:new Date().toISOString(),label,...snapshot});if(records.length>150)records.shift();status.textContent=(timer?'Recording':'Stopped')+' | '+records.length+' snapshots | '+list.length+' pending actions';}
+ }
+ function stop(){if(timer!==null)clearInterval(timer);timer=null;status.textContent='Stopped | '+records.length+' snapshots';}
+ function safeCapture(label,force){try{capture(label,force);}catch(e){stop();log('WARNING','inspector',e.message);status.textContent=e.message;}}
+ button(box,'Start Recording',()=>{if(timer!==null)return;try{manager=window.W?.model?.actionManager;if(typeof manager?.getActions!=='function')throw Error('ActionManager.getActions unavailable');last='';capture('start',true);timer=setInterval(()=>safeCapture('change',false),250);status.textContent='Recording | '+records.length+' snapshots';}catch(e){stop();log('WARNING','inspector',e.message);status.textContent=e.message;}});
+ const label=el('input',undefined,box);label.placeholder='Step label (e.g. disconnect)';
+ button(box,'Capture snapshot',()=>safeCapture(label.value.trim()||'manual',true));
+ button(box,'Stop Recording',()=>{if(timer!==null)safeCapture('stop',true);stop();});
+ button(box,'Clear Recording',()=>{stop();records.length=0;last='';status.textContent='Idle | cleared';});
+ button(box,'Export Actions',async()=>{try{const data={version,environment,wmeVersion:await wmeVersion(),records};const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));const a=el('a',undefined,document.body);a.href=url;a.download='WME-Advanced-Tools-actions.json';a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}catch(e){log('ERROR','inspector',e.message);}});
+ window.addEventListener('pagehide',stop,{once:true});
+}
+
 async function start(){
 try{
 for(let i=0;i<120&&!window.SDK_INITIALIZED;i++)await new Promise(r=>setTimeout(r,500));
@@ -174,13 +213,14 @@ const planned=el('details',undefined,root);el('summary','Planned modules (3)',pl
 modules.slice(2).forEach(m=>checkbox(planned,m+' (not implemented)',settings.modules[m]===true,v=>{settings.modules[m]=v;save();log('INFO','settings',m+': '+v);}));
 try{rppUI(root);}catch(e){log('ERROR','rpp',e.stack||e.message);}
 try{abUI(root);}catch(e){log('ERROR','ab',e.stack||e.message);}
+try{actionInspectorUI(root);}catch(e){log('ERROR','inspector',e.message);}
 el('h4','Diagnostics',root);
 checkbox(root,'Debug logging',settings.debug,v=>{settings.debug=v;save();log('INFO','settings','Debug '+v);});
 const select=el('select',undefined,root);['ALL','DEBUG','INFO','SUCCESS','WARNING','ERROR','CRITICAL'].forEach(v=>{const o=el('option',v,select);o.value=v;});select.onchange=()=>{level=select.value;render();};
 moduleSelect=el('select',undefined,root);const all=el('option','All modules',moduleSelect);all.value='ALL';moduleSelect.onchange=()=>{moduleFilter=moduleSelect.value;render();};counter=el('div','',root);const search=el('input',undefined,root);search.placeholder='Filter logs';search.oninput=()=>{filter=search.value.toLowerCase();render();};
 output=el('pre','',root);output.style.cssText='max-height:220px;overflow:auto;white-space:pre-wrap;background:#18202a;color:#eee;padding:8px;font-size:11px';
 button(root,'Export JSON',()=>report('json'));button(root,'Export TXT',()=>report('txt'));const pause=button(root,'Pause display',()=>{paused=!paused;pause.textContent=paused?'Resume display':'Pause display';render();});button(root,'Clear log',()=>{logs.length=0;warnings=errors=0;paused=false;pause.textContent='Pause display';render();});button(root,'Refresh status',refresh);
-const about=el('details',undefined,root);el('summary','About / Changelog',about);el('p','WME version: '+await wmeVersion(),about);el('p','0.3.2: read-only A/B simulation and compact diagnostics.',about);el('p','0.3.1: deeper read-only action and segment model inspection.',about);el('p','0.2.3: Stop requests drawing cancellation via Escape; preserves pending edits.',about);el('p','0.2.2: editable next number, Skip/Back, optional duplicate skipping and continuous loop.',about);el('p','0.2.1: automatic RPP locking, minimum level 3.',about);el('p','0.2.0: first RPP alpha and SDK version detection.',about);el('p','0.1.1: environment, log filters, counters, zoom logging, exports and compact layout.',about);el('p','0.1.0: read-only foundation.',about);button(about,'Check for updates',()=>{window.open('https://github.com/eliramoshe/WME-Advanced-Tools/blob/main/WME-Advanced-Tools.meta.js','_blank','noopener,noreferrer');});el('p','Compare the published version with the installed version, or use Tampermonkey’s update check. No automatic map save.',about);
+const about=el('details',undefined,root);el('summary','About / Changelog',about);el('p','WME version: '+await wmeVersion(),about);el('p','0.3.3: read-only Action Inspector.',about);el('p','0.3.2: read-only A/B simulation and compact diagnostics.',about);el('p','0.3.1: deeper read-only action and segment model inspection.',about);el('p','0.2.3: Stop requests drawing cancellation via Escape; preserves pending edits.',about);el('p','0.2.2: editable next number, Skip/Back, optional duplicate skipping and continuous loop.',about);el('p','0.2.1: automatic RPP locking, minimum level 3.',about);el('p','0.2.0: first RPP alpha and SDK version detection.',about);el('p','0.1.1: environment, log filters, counters, zoom logging, exports and compact layout.',about);el('p','0.1.0: read-only foundation.',about);button(about,'Check for updates',()=>{window.open('https://github.com/eliramoshe/WME-Advanced-Tools/blob/main/WME-Advanced-Tools.meta.js','_blank','noopener,noreferrer');});el('p','Compare the published version with the installed version, or use Tampermonkey’s update check. No automatic map save.',about);
 log('SUCCESS','core','Initialized '+version+' | '+environment+' | '+browser);await refresh();
 for(const [eventName,eventHandler] of [['wme-map-zoom-changed',()=>{void refresh().then(()=>log('DEBUG','wme','Zoom changed: '+zoom));}],['wme-selection-changed',()=>log('DEBUG','wme','Selection changed')],['wme-save-finished',e=>log('INFO','wme','Save finished: '+String(e?.success??e?.detail?.success??'unknown'))]]){try{await sdk.Events.on({eventName,eventHandler});}catch(e){log('WARNING','core',eventName+': '+e.message);}}
 }catch(e){log('CRITICAL','core',e.stack||e.message);const b=el('div',name+' initialization failed. See F12 console.',document.body);b.style.cssText='position:fixed;bottom:10px;right:10px;z-index:99999;background:#fff0f0;color:#900;padding:10px';}
