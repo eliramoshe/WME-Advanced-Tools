@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WME Advanced Tools
 // @namespace    https://github.com/eliramoshe/WME-Advanced-Tools
-// @version      0.2.3
+// @version      0.3.0
 // @description  WME residential place tools and diagnostics
 // @author       eliramoshe
 // @match        https://www.waze.com/editor*
@@ -16,10 +16,10 @@
 // ==/UserScript==
 (() => {
 'use strict';
-const version='0.2.3', name='WME Advanced Tools', key='wat.settings.v1';
+const version='0.3.0', name='WME Advanced Tools', key='wat.settings.v1';
 if(window.__watLoaded) return;
 window.__watLoaded=true;
-const modules=['Residential Place Batch Creator','Segment Direction Manager','Parallel Geometry','GPS Geometry Alignment','Smart Place Merger'];
+const modules=['Residential Place Batch Creator','Segment A/B Reverser','Parallel Geometry','GPS Geometry Alignment','Smart Place Merger'];
 let settings={debug:false,modules:{},rppLockLevel:3}, sdk, output, status, filter='', level='ALL';
 const logs=[];
 const environment=location.hostname==='beta.waze.com'?'Beta':'Production';
@@ -118,6 +118,33 @@ function rppUI(root){
  el('p','No automatic save. Duplicate checks cover loaded residential places only. Review entry points manually in WME.',panel);
 }
 
+
+function abUI(root){
+ const box=el('details',undefined,root);el('summary','Segment A/B Reverser — diagnostics',box);
+ el('p','Read-only feasibility check. No segment changes.',box);
+ const result=el('pre','Select one or more segments.',box);result.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere';
+ let busy=false;
+ button(box,'Inspect selected segments',async()=>{
+ if(busy)return;busy=true;
+ try{
+ const sel=await sdk.Editing.getSelection();
+ if(sel?.objectType!=='segment'||!sel.ids?.length)throw Error('Select one or more segments first');
+ const S=sdk.DataModel.Segments;
+ const report={selected:sel.ids.length,internal:{W:typeof window.W,model:typeof window.W?.model,actionManager:typeof window.W?.model?.actionManager,require:typeof window.require},segments:[]};
+ const paths=['Waze/Action/UpdateObject','Waze/Action/UpdateSegmentGeometry','Waze/Action/ConnectSegment','Waze/Action/DisconnectSegment','Waze/Action/MultiAction','Waze/Model/Graph/Actions/SetTurn','Waze/Model/Graph/TurnData'];
+ report.internal.modules={};
+ for(const p of paths){try{report.internal.modules[p]=typeof window.require==='function'?typeof window.require(p):'loader unavailable';}catch(e){report.internal.modules[p]='unavailable';}}
+ for(const id of sel.ids){const seg=await S.getById({segmentId:Number(id)});if(!seg){report.segments.push({id,missing:true});continue;}
+ const data={id,fields:Object.keys(seg).sort(),attributes:{}};
+ for(const k of ['fromNodeId','toNodeId','fromNodeID','toNodeID','isAtoB','isBtoA','fwdDirection','revDirection','hasClosures','hasHouseNumbers','hasRestrictions','fromNodeLanesCount','toNodeLanesCount','junctionId','rank','lockRank','fwdSpeedLimit','revSpeedLimit'])if(seg[k]!==undefined)data.attributes[k]=seg[k];
+ data.geometryPoints=seg.geometry?.coordinates?.length??null;
+ try{data.hasPermissions=await S.hasPermissions({segmentId:Number(id)});}catch(e){data.permissionError=e.message;}
+ report.segments.push(data);}
+ result.textContent=JSON.stringify(report,null,2);log('INFO','ab',JSON.stringify(report));log('SUCCESS','ab','Read-only inspection complete');
+ }catch(e){result.textContent=e.message;log('WARNING','ab',e.message);}finally{busy=false;}
+ });
+}
+
 async function start(){
 try{
 for(let i=0;i<120&&!window.SDK_INITIALIZED;i++)await new Promise(r=>setTimeout(r,500));
@@ -131,16 +158,17 @@ const root=el('div',undefined,tabPane);root.id='wat-root';root.style.cssText='pa
 const title=el('h3',name+' · '+version+' Alpha',root);title.style.cssText='font-size:17px;margin:0 0 6px';
 status=el('div','Connecting',root);
 el('p','RPP alpha: explicit creation only. Review edits before saving in WME.',root);
-const planned=el('details',undefined,root);el('summary','Planned modules (5)',planned);
-modules.slice(1).forEach(m=>checkbox(planned,m+' (not implemented)',settings.modules[m]===true,v=>{settings.modules[m]=v;save();log('INFO','settings',m+': '+v);}));
+const planned=el('details',undefined,root);el('summary','Planned modules (3)',planned);
+modules.slice(2).forEach(m=>checkbox(planned,m+' (not implemented)',settings.modules[m]===true,v=>{settings.modules[m]=v;save();log('INFO','settings',m+': '+v);}));
 try{rppUI(root);}catch(e){log('ERROR','rpp',e.stack||e.message);}
+try{abUI(root);}catch(e){log('ERROR','ab',e.stack||e.message);}
 el('h4','Diagnostics',root);
 checkbox(root,'Debug logging',settings.debug,v=>{settings.debug=v;save();log('INFO','settings','Debug '+v);});
 const select=el('select',undefined,root);['ALL','DEBUG','INFO','SUCCESS','WARNING','ERROR','CRITICAL'].forEach(v=>{const o=el('option',v,select);o.value=v;});select.onchange=()=>{level=select.value;render();};
 moduleSelect=el('select',undefined,root);const all=el('option','All modules',moduleSelect);all.value='ALL';moduleSelect.onchange=()=>{moduleFilter=moduleSelect.value;render();};counter=el('div','',root);const search=el('input',undefined,root);search.placeholder='Filter logs';search.oninput=()=>{filter=search.value.toLowerCase();render();};
 output=el('pre','',root);output.style.cssText='max-height:220px;overflow:auto;white-space:pre-wrap;background:#18202a;color:#eee;padding:8px;font-size:11px';
 button(root,'Export JSON',()=>report('json'));button(root,'Export TXT',()=>report('txt'));const pause=button(root,'Pause display',()=>{paused=!paused;pause.textContent=paused?'Resume display':'Pause display';render();});button(root,'Clear log',()=>{logs.length=0;warnings=errors=0;paused=false;pause.textContent='Pause display';render();});button(root,'Refresh status',refresh);
-const about=el('details',undefined,root);el('summary','About / Changelog',about);el('p','WME version: '+await wmeVersion(),about);el('p','0.2.3: Stop requests drawing cancellation via Escape; preserves pending edits.',about);el('p','0.2.2: editable next number, Skip/Back, optional duplicate skipping and continuous loop.',about);el('p','0.2.1: automatic RPP locking, minimum level 3.',about);el('p','0.2.0: first RPP alpha and SDK version detection.',about);el('p','0.1.1: environment, log filters, counters, zoom logging, exports and compact layout.',about);el('p','0.1.0: read-only foundation.',about);button(about,'Check for updates',()=>{window.open('https://github.com/eliramoshe/WME-Advanced-Tools/blob/main/WME-Advanced-Tools.meta.js','_blank','noopener,noreferrer');});el('p','Compare the published version with the installed version, or use Tampermonkey’s update check. No automatic map save.',about);
+const about=el('details',undefined,root);el('summary','About / Changelog',about);el('p','WME version: '+await wmeVersion(),about);el('p','0.3.0: read-only A/B reversal feasibility diagnostics.',about);el('p','0.2.3: Stop requests drawing cancellation via Escape; preserves pending edits.',about);el('p','0.2.2: editable next number, Skip/Back, optional duplicate skipping and continuous loop.',about);el('p','0.2.1: automatic RPP locking, minimum level 3.',about);el('p','0.2.0: first RPP alpha and SDK version detection.',about);el('p','0.1.1: environment, log filters, counters, zoom logging, exports and compact layout.',about);el('p','0.1.0: read-only foundation.',about);button(about,'Check for updates',()=>{window.open('https://github.com/eliramoshe/WME-Advanced-Tools/blob/main/WME-Advanced-Tools.meta.js','_blank','noopener,noreferrer');});el('p','Compare the published version with the installed version, or use Tampermonkey’s update check. No automatic map save.',about);
 log('SUCCESS','core','Initialized '+version+' | '+environment+' | '+browser);await refresh();
 for(const [eventName,eventHandler] of [['wme-map-zoom-changed',()=>{void refresh().then(()=>log('DEBUG','wme','Zoom changed: '+zoom));}],['wme-selection-changed',()=>log('DEBUG','wme','Selection changed')],['wme-save-finished',e=>log('INFO','wme','Save finished: '+String(e?.success??e?.detail?.success??'unknown'))]]){try{await sdk.Events.on({eventName,eventHandler});}catch(e){log('WARNING','core',eventName+': '+e.message);}}
 }catch(e){log('CRITICAL','core',e.stack||e.message);const b=el('div',name+' initialization failed. See F12 console.',document.body);b.style.cssText='position:fixed;bottom:10px;right:10px;z-index:99999;background:#fff0f0;color:#900;padding:10px';}
