@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WME Advanced Tools
 // @namespace    https://github.com/eliramoshe/WME-Advanced-Tools
-// @version      0.3.5
+// @version      0.3.6
 // @description  WME residential place tools and diagnostics
 // @author       eliramoshe
 // @match        https://www.waze.com/editor*
@@ -16,7 +16,7 @@
 // ==/UserScript==
 (() => {
 'use strict';
-const version='0.3.5', name='WME Advanced Tools', key='wat.settings.v1';
+const version='0.3.6', name='WME Advanced Tools', key='wat.settings.v1';
 if(window.__watLoaded) return;
 window.__watLoaded=true;
 const modules=['Residential Place Batch Creator','Segment A/B Reverser','Parallel Geometry','GPS Geometry Alignment','Smart Place Merger'];
@@ -208,6 +208,57 @@ function actionInspectorUI(root){
  window.addEventListener('pagehide',stop,{once:true});
 }
 
+
+function reversalPreflightUI(root){
+ const box=el('details',undefined,root);el('summary','A/B reversal preflight',box);
+ el('p','Read-only full geometry and turn mapping. No edits, no recording required.',box);
+ const out=el('pre','Select one simple segment.',box);out.style.cssText='white-space:pre-wrap;max-height:350px;overflow:auto';
+ let last=null,busy=false;
+ const clone=x=>JSON.parse(JSON.stringify(x));
+ const call=(o,k,...args)=>{if(typeof o?.[k]!=='function')throw Error('Missing '+k);return o[k](...args);};
+ button(box,'Build reversal plan',async()=>{
+ if(busy)return;busy=true;last=null;
+ try{
+ const selection=await sdk.Editing.getSelection();
+ if(selection?.objectType!=='segment'||selection.ids?.length!==1)throw Error('Select exactly one segment');
+ const id=Number(selection.ids[0]),model=window.W?.model,raw=model?.segments?.getObjectById?.(id),r=raw?.attributes;
+ if(!r)throw Error('Internal segment unavailable');
+ const seg=await sdk.DataModel.Segments.getById({segmentId:id});
+ const graph=call(model,'getTurnGraph'),stack=model.actionManager.getActions();
+ const blockers=['Execution not implemented','Server historical traffic preservation unverified'];
+ if(stack.length)blockers.push('Pending edits');
+ if(!await sdk.DataModel.Segments.hasPermissions({segmentId:id}))blockers.push('Insufficient permissions');
+ const g=clone(call(raw,'getGeometry'));
+ if(g.type!=='LineString'||!Array.isArray(g.coordinates)||g.coordinates.length<2||!g.coordinates.every(p=>Array.isArray(p)&&p.length>=2&&p.every(Number.isFinite)))throw Error('Unsupported geometry');
+ const reversed=clone(g);reversed.coordinates.reverse();
+ const pairs=[['fromNodeID','toNodeID'],['fwdDirection','revDirection'],['fwdMaxSpeed','revMaxSpeed'],['fwdLaneCount','revLaneCount'],['fwdFlags','revFlags'],['fwdToll','revToll'],['fwdTurnsLocked','revTurnsLocked'],['fromLanesInfo','toLanesInfo'],['fromCrossroads','toCrossroads']];
+ const before={},after={};for(const [a,b] of pairs){if(a in r&&b in r){before[a]=clone(r[a]??null);before[b]=clone(r[b]??null);after[a]=before[b];after[b]=before[a];}else blockers.push('Missing attribute pair '+a+'/'+b);}
+ if(r.fromNodeID===r.toNodeID||r.fromNodeID==null||r.toNodeID==null)blockers.push('Invalid endpoints');
+ for(const [k,v] of Object.entries({houseNumbers:r.hasHNs||seg?.hasHouseNumbers,closures:r.hasClosures||seg?.hasClosures,restrictions:r.restrictions?.length||seg?.hasRestrictions,lanes:r.fwdLaneCount||r.revLaneCount,junction:r.junctionID||seg?.junctionId,paths:r.pathIds?.length,virtualNodes:r.virtualNodeIDs?.length}))if(v)blockers.push(k);
+ const turns=[],nodes=[];
+ for(const nodeId of [r.fromNodeID,r.toNodeID]){
+ const node=model.nodes.getObjectById(nodeId);if(!node)throw Error('Endpoint not loaded: '+nodeId);
+ const ids=call(node,'getAttribute','segIDs');if(!Array.isArray(ids)||!ids.includes(id))throw Error('Node membership inconsistent');
+ nodes.push({nodeId,segmentIds:ids.slice()});
+ for(const from of ids)for(const to of ids){
+ if(from!==id&&to!==id)continue;
+ const a=model.segments.getObjectById(from),b=model.segments.getObjectById(to);if(!a||!b)throw Error('Connected segment not loaded');
+ const t=call(graph,'getTurnThroughNode',node,a,b);if(!t)throw Error('Turn unavailable');
+ const vertex=v=>({segmentId:call(v,'getSegmentID'),forward:call(v,'isForward')});
+ const f=vertex(call(t,'getFromVertex')),q=vertex(call(t,'getToVertex')),d=call(t,'getTurnData');
+ const flip=v=>({...v,forward:v.segmentId===id?!v.forward:v.forward});
+ const data={allowed:call(d,'isAllowed'),unknown:call(d,'isUnknown'),instruction:call(d,'getInstructionOpcode'),restrictions:call(d,'getRestrictions').map(x=>call(x,'toJSON')),lanes:call(d,'getLaneData')?.toJSON?.()??null,guidance:call(d,'getTurnGuidance')?.toJSON?.()??null,mapEntities:(call(d,'getMapEntitiesGuidance')||[]).map(x=>call(x,'toJSON')),path:call(d,'hasSegmentPath')};
+ if(data.path||data.restrictions.length||data.lanes||data.guidance||data.mapEntities.length)blockers.push('Complex turn at '+nodeId);
+ turns.push({nodeId,before:{from:f,to:q},after:{from:flip(f),to:flip(q)},data,turnMethods:Object.getOwnPropertyNames(Object.getPrototypeOf(t)),vertexMethods:Object.getOwnPropertyNames(Object.getPrototypeOf(call(t,'getFromVertex')))});
+ }}
+ const constructors={};for(const type of ['MultiAction','UpdateObject','SetTurn','ConnectSegment','DisconnectSegment','UpdateSegmentGeometry']){try{const path=type==='SetTurn'?'Waze/Model/Graph/Actions/SetTurn':'Waze/Action/'+type;const c=window.require(path);constructors[type]={available:typeof c==='function',arity:c?.length,methods:Object.getOwnPropertyNames(c?.prototype||{}),source:typeof c==='function'?String(c).slice(0,3500):null};}catch(e){constructors[type]={available:false};}}
+ last={version,id,environment,pendingActions:stack.length,nodes,before,after,geometry:{before:g,after:reversed},turns,constructors,blockers:[...new Set(blockers)],applyAllowed:false};
+ out.textContent=JSON.stringify(last,null,2);log('SUCCESS','ab','Preflight built: '+turns.length+' turns; no edits applied');
+ }catch(e){out.textContent=e.message;log('WARNING','ab','Preflight: '+e.message);}finally{busy=false;}
+ });
+ button(box,'Export reversal plan',()=>{if(!last){out.textContent='Build a successful plan first.';return;}const url=URL.createObjectURL(new Blob([JSON.stringify(last,null,2)],{type:'application/json'}));const a=el('a',undefined,document.body);a.href=url;a.download='WME-AB-reversal-plan.json';a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);});
+}
+
 async function start(){
 try{
 for(let i=0;i<120&&!window.SDK_INITIALIZED;i++)await new Promise(r=>setTimeout(r,500));
@@ -225,6 +276,7 @@ const planned=el('details',undefined,root);el('summary','Planned modules (3)',pl
 modules.slice(2).forEach(m=>checkbox(planned,m+' (not implemented)',settings.modules[m]===true,v=>{settings.modules[m]=v;save();log('INFO','settings',m+': '+v);}));
 try{rppUI(root);}catch(e){log('ERROR','rpp',e.stack||e.message);}
 try{abUI(root);}catch(e){log('ERROR','ab',e.stack||e.message);}
+try{reversalPreflightUI(root);}catch(e){log('ERROR','ab',e.message);}
 try{actionInspectorUI(root);}catch(e){log('ERROR','inspector',e.message);}
 el('h4','Diagnostics',root);
 checkbox(root,'Debug logging',settings.debug,v=>{settings.debug=v;save();log('INFO','settings','Debug '+v);});
@@ -232,7 +284,7 @@ const select=el('select',undefined,root);['ALL','DEBUG','INFO','SUCCESS','WARNIN
 moduleSelect=el('select',undefined,root);const all=el('option','All modules',moduleSelect);all.value='ALL';moduleSelect.onchange=()=>{moduleFilter=moduleSelect.value;render();};counter=el('div','',root);const search=el('input',undefined,root);search.placeholder='Filter logs';search.oninput=()=>{filter=search.value.toLowerCase();render();};
 output=el('pre','',root);output.style.cssText='max-height:220px;overflow:auto;white-space:pre-wrap;background:#18202a;color:#eee;padding:8px;font-size:11px';
 button(root,'Export JSON',()=>report('json'));button(root,'Export TXT',()=>report('txt'));const pause=button(root,'Pause display',()=>{paused=!paused;pause.textContent=paused?'Resume display':'Pause display';render();});button(root,'Clear log',()=>{logs.length=0;warnings=errors=0;paused=false;pause.textContent='Pause display';render();});button(root,'Refresh status',refresh);
-const about=el('details',undefined,root);el('summary','About / Changelog',about);el('p','WME version: '+await wmeVersion(),about);el('p','0.3.5: session-local constructor capture and compact action records.',about);el('p','0.3.4: nested action inspection and stack deltas.',about);el('p','0.3.3: read-only Action Inspector.',about);el('p','0.3.2: read-only A/B simulation and compact diagnostics.',about);el('p','0.3.1: deeper read-only action and segment model inspection.',about);el('p','0.2.3: Stop requests drawing cancellation via Escape; preserves pending edits.',about);el('p','0.2.2: editable next number, Skip/Back, optional duplicate skipping and continuous loop.',about);el('p','0.2.1: automatic RPP locking, minimum level 3.',about);el('p','0.2.0: first RPP alpha and SDK version detection.',about);el('p','0.1.1: environment, log filters, counters, zoom logging, exports and compact layout.',about);el('p','0.1.0: read-only foundation.',about);button(about,'Check for updates',()=>{window.open('https://github.com/eliramoshe/WME-Advanced-Tools/blob/main/WME-Advanced-Tools.meta.js','_blank','noopener,noreferrer');});el('p','Compare the published version with the installed version, or use Tampermonkey’s update check. No automatic map save.',about);
+const about=el('details',undefined,root);el('summary','About / Changelog',about);el('p','WME version: '+await wmeVersion(),about);el('p','0.3.6: read-only reversal preflight and full turn mapping.',about);el('p','0.3.5: session-local constructor capture and compact action records.',about);el('p','0.3.4: nested action inspection and stack deltas.',about);el('p','0.3.3: read-only Action Inspector.',about);el('p','0.3.2: read-only A/B simulation and compact diagnostics.',about);el('p','0.3.1: deeper read-only action and segment model inspection.',about);el('p','0.2.3: Stop requests drawing cancellation via Escape; preserves pending edits.',about);el('p','0.2.2: editable next number, Skip/Back, optional duplicate skipping and continuous loop.',about);el('p','0.2.1: automatic RPP locking, minimum level 3.',about);el('p','0.2.0: first RPP alpha and SDK version detection.',about);el('p','0.1.1: environment, log filters, counters, zoom logging, exports and compact layout.',about);el('p','0.1.0: read-only foundation.',about);button(about,'Check for updates',()=>{window.open('https://github.com/eliramoshe/WME-Advanced-Tools/blob/main/WME-Advanced-Tools.meta.js','_blank','noopener,noreferrer');});el('p','Compare the published version with the installed version, or use Tampermonkey’s update check. No automatic map save.',about);
 log('SUCCESS','core','Initialized '+version+' | '+environment+' | '+browser);await refresh();
 for(const [eventName,eventHandler] of [['wme-map-zoom-changed',()=>{void refresh().then(()=>log('DEBUG','wme','Zoom changed: '+zoom));}],['wme-selection-changed',()=>log('DEBUG','wme','Selection changed')],['wme-save-finished',e=>log('INFO','wme','Save finished: '+String(e?.success??e?.detail?.success??'unknown'))]]){try{await sdk.Events.on({eventName,eventHandler});}catch(e){log('WARNING','core',eventName+': '+e.message);}}
 }catch(e){log('CRITICAL','core',e.stack||e.message);const b=el('div',name+' initialization failed. See F12 console.',document.body);b.style.cssText='position:fixed;bottom:10px;right:10px;z-index:99999;background:#fff0f0;color:#900;padding:10px';}
