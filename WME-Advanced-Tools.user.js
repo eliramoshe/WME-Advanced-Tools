@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WME Advanced Tools
 // @namespace    https://github.com/eliramoshe/WME-Advanced-Tools
-// @version      0.3.4
+// @version      0.3.5
 // @description  WME residential place tools and diagnostics
 // @author       eliramoshe
 // @match        https://www.waze.com/editor*
@@ -16,7 +16,7 @@
 // ==/UserScript==
 (() => {
 'use strict';
-const version='0.3.4', name='WME Advanced Tools', key='wat.settings.v1';
+const version='0.3.5', name='WME Advanced Tools', key='wat.settings.v1';
 if(window.__watLoaded) return;
 window.__watLoaded=true;
 const modules=['Residential Place Batch Creator','Segment A/B Reverser','Parallel Geometry','GPS Geometry Alignment','Smart Place Merger'];
@@ -161,7 +161,7 @@ function abUI(root){
 function actionInspectorUI(root){
  const box=el('details',undefined,root);el('summary','WME Action Inspector (read-only)',box);
  el('p','Start recording before a manual edit. Capture after each edit and Undo. Do not save test edits.',box);
- const status=el('p','Idle',box),records=[];let timer=null,last='',manager=null;const known=new WeakMap(),definitions={},seenTypes=new Set();let nextId=1,previous=[];
+ const status=el('p','Idle',box),records=[];let timer=null,last='',manager=null;const known=new WeakMap(),definitions={},seenTypes=new Set();let nextId=1,previous=[];const constructors=new Map();const wanted=['DisconnectSegment','ConnectSegment','UpdateSegmentGeometry','SetTurn','MultiAction','UpdateObject'];
  function describe(o,depth=0,seen=new WeakSet()){
  if(o==null||typeof o==='boolean'||typeof o==='number')return o;
  if(typeof o==='string')return o.slice(0,160);
@@ -185,9 +185,10 @@ function actionInspectorUI(root){
  if(!x||typeof x!=='object'||depth>5)return null;
  let id=known.get(x);if(!id){id=nextId++;known.set(x,id);}
  const C=Object.getPrototypeOf(x)?.constructor,type=C?.name||'Unknown';
+ if(wanted.includes(type)&&typeof C==='function'){if(!constructors.has(type))constructors.set(type,new Set());constructors.get(type).add(C);}
  if(!seenTypes.has(type)){seenTypes.add(type);definitions[type]={arity:C?.length,prototype:Object.getOwnPropertyNames(C?.prototype||{}),constructorSource:typeof C==='function'?Function.prototype.toString.call(C).slice(0,3500):null};}
  const children=Array.isArray(x.subActions)?x.subActions:Array.isArray(x.actions)?x.actions:[];
- return {id,type,details:describe(x),children:children.slice(0,40).map(y=>inspectAction(y,depth+1))};
+ return {id,type,details:{keys:Object.keys(x),arity:C?.length,flags:Object.fromEntries(['keepNodesConnected','dontUpdateLanesAngles','keepHazardsInPlace'].filter(k=>typeof x[k]==='boolean').map(k=>[k,x[k]]))},children:children.slice(0,40).map(y=>inspectAction(y,depth+1))};
  }
  const current=list.slice(-40).map(x=>inspectAction(x));
  const ids=current.map(x=>x?.id),signature=JSON.stringify(ids);
@@ -196,11 +197,14 @@ function actionInspectorUI(root){
  function stop(){if(timer!==null)clearInterval(timer);timer=null;status.textContent='Stopped | '+records.length+' snapshots';}
  function safeCapture(label,force){try{capture(label,force);}catch(e){stop();log('WARNING','inspector',e.message);status.textContent=e.message;}}
  button(box,'Start Recording',()=>{if(timer!==null)return;try{manager=window.W?.model?.actionManager;if(typeof manager?.getActions!=='function')throw Error('ActionManager.getActions unavailable');last='';previous=[];capture('start',true);timer=setInterval(()=>safeCapture('change',false),250);status.textContent='Recording | '+records.length+' snapshots';}catch(e){stop();log('WARNING','inspector',e.message);status.textContent=e.message;}});
+ const check=el('pre','No constructor check yet.',box);check.style.whiteSpace='pre-wrap';
+ function constructorReport(){return wanted.map(type=>{const refs=[...(constructors.get(type)||[])];return {type,captured:refs.length,unique:refs.length===1,callable:refs.length===1&&typeof refs[0]==='function',prototypeMatches:refs.length===1&&refs[0].prototype?.constructor===refs[0],arity:refs.map(c=>c.length),methods:refs.map(c=>Object.getOwnPropertyNames(c.prototype||{})),legacyPathMatches:refs.map(c=>{try{return window.require('Waze/Action/'+type)===c;}catch(e){return false;}})};});}
+ button(box,'Check captured constructors',()=>{try{const stack=manager?.getActions?.();const report={pendingActions:Array.isArray(stack)?stack.length:null,constructors:constructorReport(),invoked:false};check.textContent=JSON.stringify(report,null,2);log('INFO','inspector','Constructor check '+JSON.stringify(report));}catch(e){check.textContent=e.message;}});
  const label=el('input',undefined,box);label.placeholder='Step label (e.g. disconnect)';
  button(box,'Capture snapshot',()=>safeCapture(label.value.trim()||'manual',true));
  button(box,'Stop Recording',()=>{if(timer!==null)safeCapture('stop',true);stop();});
- button(box,'Clear Recording',()=>{stop();records.length=0;last='';previous=[];seenTypes.clear();for(const k of Object.keys(definitions))delete definitions[k];status.textContent='Idle | cleared';});
- button(box,'Export Actions',async()=>{try{const data={version,environment,wmeVersion:await wmeVersion(),definitions,records};const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));const a=el('a',undefined,document.body);a.href=url;a.download='WME-Advanced-Tools-actions.json';a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}catch(e){log('ERROR','inspector',e.message);}});
+ button(box,'Clear Recording',()=>{stop();records.length=0;last='';previous=[];seenTypes.clear();constructors.clear();check.textContent='No constructor check yet.';for(const k of Object.keys(definitions))delete definitions[k];status.textContent='Idle | cleared';});
+ button(box,'Export Actions',async()=>{try{const data={version,environment,wmeVersion:await wmeVersion(),definitions,records,constructorCheck:constructorReport(),pendingActions:manager?.getActions?.()?.length??null};const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));const a=el('a',undefined,document.body);a.href=url;a.download='WME-Advanced-Tools-actions.json';a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}catch(e){log('ERROR','inspector',e.message);}});
  window.addEventListener('pagehide',stop,{once:true});
 }
 
@@ -228,7 +232,7 @@ const select=el('select',undefined,root);['ALL','DEBUG','INFO','SUCCESS','WARNIN
 moduleSelect=el('select',undefined,root);const all=el('option','All modules',moduleSelect);all.value='ALL';moduleSelect.onchange=()=>{moduleFilter=moduleSelect.value;render();};counter=el('div','',root);const search=el('input',undefined,root);search.placeholder='Filter logs';search.oninput=()=>{filter=search.value.toLowerCase();render();};
 output=el('pre','',root);output.style.cssText='max-height:220px;overflow:auto;white-space:pre-wrap;background:#18202a;color:#eee;padding:8px;font-size:11px';
 button(root,'Export JSON',()=>report('json'));button(root,'Export TXT',()=>report('txt'));const pause=button(root,'Pause display',()=>{paused=!paused;pause.textContent=paused?'Resume display':'Pause display';render();});button(root,'Clear log',()=>{logs.length=0;warnings=errors=0;paused=false;pause.textContent='Pause display';render();});button(root,'Refresh status',refresh);
-const about=el('details',undefined,root);el('summary','About / Changelog',about);el('p','WME version: '+await wmeVersion(),about);el('p','0.3.4: nested action inspection and stack deltas.',about);el('p','0.3.3: read-only Action Inspector.',about);el('p','0.3.2: read-only A/B simulation and compact diagnostics.',about);el('p','0.3.1: deeper read-only action and segment model inspection.',about);el('p','0.2.3: Stop requests drawing cancellation via Escape; preserves pending edits.',about);el('p','0.2.2: editable next number, Skip/Back, optional duplicate skipping and continuous loop.',about);el('p','0.2.1: automatic RPP locking, minimum level 3.',about);el('p','0.2.0: first RPP alpha and SDK version detection.',about);el('p','0.1.1: environment, log filters, counters, zoom logging, exports and compact layout.',about);el('p','0.1.0: read-only foundation.',about);button(about,'Check for updates',()=>{window.open('https://github.com/eliramoshe/WME-Advanced-Tools/blob/main/WME-Advanced-Tools.meta.js','_blank','noopener,noreferrer');});el('p','Compare the published version with the installed version, or use Tampermonkey’s update check. No automatic map save.',about);
+const about=el('details',undefined,root);el('summary','About / Changelog',about);el('p','WME version: '+await wmeVersion(),about);el('p','0.3.5: session-local constructor capture and compact action records.',about);el('p','0.3.4: nested action inspection and stack deltas.',about);el('p','0.3.3: read-only Action Inspector.',about);el('p','0.3.2: read-only A/B simulation and compact diagnostics.',about);el('p','0.3.1: deeper read-only action and segment model inspection.',about);el('p','0.2.3: Stop requests drawing cancellation via Escape; preserves pending edits.',about);el('p','0.2.2: editable next number, Skip/Back, optional duplicate skipping and continuous loop.',about);el('p','0.2.1: automatic RPP locking, minimum level 3.',about);el('p','0.2.0: first RPP alpha and SDK version detection.',about);el('p','0.1.1: environment, log filters, counters, zoom logging, exports and compact layout.',about);el('p','0.1.0: read-only foundation.',about);button(about,'Check for updates',()=>{window.open('https://github.com/eliramoshe/WME-Advanced-Tools/blob/main/WME-Advanced-Tools.meta.js','_blank','noopener,noreferrer');});el('p','Compare the published version with the installed version, or use Tampermonkey’s update check. No automatic map save.',about);
 log('SUCCESS','core','Initialized '+version+' | '+environment+' | '+browser);await refresh();
 for(const [eventName,eventHandler] of [['wme-map-zoom-changed',()=>{void refresh().then(()=>log('DEBUG','wme','Zoom changed: '+zoom));}],['wme-selection-changed',()=>log('DEBUG','wme','Selection changed')],['wme-save-finished',e=>log('INFO','wme','Save finished: '+String(e?.success??e?.detail?.success??'unknown'))]]){try{await sdk.Events.on({eventName,eventHandler});}catch(e){log('WARNING','core',eventName+': '+e.message);}}
 }catch(e){log('CRITICAL','core',e.stack||e.message);const b=el('div',name+' initialization failed. See F12 console.',document.body);b.style.cssText='position:fixed;bottom:10px;right:10px;z-index:99999;background:#fff0f0;color:#900;padding:10px';}
